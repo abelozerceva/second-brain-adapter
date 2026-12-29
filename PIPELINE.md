@@ -1,0 +1,108 @@
+# Second Brain Adapter — как работает пайплайн
+
+> Человекочитаемое описание передачи выгрузок в адаптер и записи результата
+> во «второй мозг». Технические детали и журнал реализации — в `PLAN.md`.
+
+## Суть в одном абзаце
+
+Ручные выгрузки из нейросетей кладутся в карман `~/brain/inbox-raw/`. Конвертеры из
+этого репозитория адаптируют их к форматам, которые «второй мозг» (`~/brain`) уже умеет
+читать своими коннекторами (`chatgpt_export`, `claude_code`), и пишут результат в
+папки-приёмники. Живые источники (OpenCode) конвертер читает напрямую. Код мозга не
+меняется ни на строку.
+
+## Схема
+
+```
+РУЧНЫЕ ВЫГРУЗКИ (кладёшь файл в карман)     ЖИВЫЕ ИСТОЧНИКИ (конвертер читает сам)
+~/brain/inbox-raw/                          ~/.local/share/opencode/opencode.db
+  ├─ chat-export-*.json   (Qwen)
+  ├─ claude-chats/…       (claude.ai)
+  └─ *.zip                (ChatGPT, будущее)
+        │                                          │
+        ▼                                          ▼
+  КОНВЕРТЕРЫ (этот репозиторий; поиск источников рекурсивный)
+  qwen2chatgpt.py · claudeweb2claude.py · claudememory2claude.py · opencode2claude.py
+        │
+        ▼
+  ПРИЁМНИКИ (то, что читает мозг)
+  ~/brain/inbox/qwen-adapted-chatgpt-format.json   ← формат ChatGPT (голый список)
+  ~/brain/inbox-claude-web/web/<chat-uuid>.jsonl   ← формат Claude Code
+  ~/brain/inbox-claude-web/memory/<slug>.jsonl     ← формат Claude Code
+  ~/brain/inbox-opencode/<проект>/<сессия>.jsonl   ← формат Claude Code
+        │
+        ▼
+  brain sync (launchd, каждые 15 мин; требует шаг 6 — включить источники в config.json)
+  chatgpt_export: читает ТОЛЬКО корень ~/brain/inbox/ (.json — голый список, .zip с conversations(-N).json)
+  claude_code:    roots: ~/.claude/projects, ~/brain/inbox-opencode, ~/brain/inbox-claude-web (glob */*.jsonl)
+```
+
+## По источникам
+
+| Источник | Что делаю руками | Конвертер | Выход | Кто читает | В панели мозга |
+|---|---|---|---|---|---|
+| Qwen | JSON-экспорт → `inbox-raw/` | `qwen2chatgpt.py` | `inbox/qwen-adapted-chatgpt-format.json` | `chatgpt_export` | «ChatGPT», location `chatgpt:qwen-adapted-…` |
+| claude.ai чаты | zip → распаковать в `inbox-raw/claude-chats/` | `claudeweb2claude.py` | `inbox-claude-web/web/<uuid>.jsonl` | `claude_code` | «Claude Code», проект `~/brain/claude-web` |
+| claude.ai память (md) | папку `claude-memory-*` в карман или `inbox/` | `claudememory2claude.py` | `inbox-claude-web/memory/<slug>.jsonl` | `claude_code` | «Claude Code», проект `~/brain/claude-memory` |
+| claude.ai память (JSON) | ничего — идёт вместе с чатами (`claude-chats/memories/*.json`) | тот же | те же + `conversations-memory`, `project_<uuid>` | `claude_code` | тот же проект |
+| ChatGPT | zip → `inbox-raw/` | не нужен (нативный) | оркестратор перенесёт в корень `inbox/` | `chatgpt_export` | «ChatGPT» |
+| OpenCode | ничего (база живая) | `opencode2claude.py` | `inbox-opencode/<slug>/<sid>.jsonl` | `claude_code` | «Claude Code», проект = cwd |
+
+## Как убрать чат из импорта (фильтр исключений)
+
+claude.ai и Qwen не дают удалять чаты перед экспортом, а мозг не умеет удалять записи
+по-чатово после импорта (только по проекту целиком). Точка фильтрации — конвертер,
+до записи в приёмник:
+
+1. `python3 chats_picker.py` — откроется локальная страница в браузере: чаты claude.ai
+   и Qwen с чекбоксами «игнорировать», поиском и «отметить/снять видимые».
+   Кнопка «Сохранить» пишет `~/brain/tools/claude-exclude.txt` и
+   `~/brain/tools/qwen-exclude.txt` и останавливает сервер.
+2. Файлы исключений можно править и руками: uuid (префикс от 8 символов) или
+   `t:подстрока заголовка`; строки с `#` — комментарии.
+3. Обычный прогон конвертеров: исключённые чаты не пишутся, а их файлы от прошлых
+   прогонов удаляются сами. Список — в state (`filtered`); `--list` показывает таблицу
+   с отметками `[x]`.
+
+Важно: фильтруйте до включения sync (шаг 6) или сразу при появлении новой выгрузки —
+пока файл не дожил до импорта, исключение работает чисто.
+
+## Правила работы с карманом
+
+- Любая новая выгрузка → `~/brain/inbox-raw/`, подпапки допустимы (поиск рекурсивный).
+- **Мультичастный экспорт (несколько zip) распаковывать каждую часть в СВОЮ подпапку** —
+  при распаковке в одну папку одинаково названные файлы перезаписываются.
+  После распаковки сверять число чатов с выводом `--list`/сканера.
+- Оригинал не удалять, пока конвертация не сверена. Отработанное переносится в
+  `inbox-raw/processed/` (шаг 5); конвертеры сканируют карман рекурсивно, ничего не теряется.
+
+## Гарантии
+
+- **Идемпотентность**: файл переписывается только при изменившемся содержимом
+  (sha256 в `~/brain/tools/state-*.json`); нетронутый mtime не ломает 30-минутный
+  idle-гейт sync.
+- **Дедуп**: мозг схлопывает одинаковый контент по хешу тела; `external_id`
+  (uuid чата / id сессии / slug файла) никогда не меняется.
+- **Детерминизм**: стабильная сортировка + `sort_keys` → повторный прогон даёт
+  байт-в-байт тот же вывод.
+- **Происхождение** записи видно по location; заголовки не загрязняются.
+- **Мусор не проходит**: thinking/tool-фазы Qwen, thinking/tool_use/tool_result/
+  injected_prompt_block/image/document блоки claude.ai, субагенты OpenCode,
+  системные реплики — отбрасываются при конвертации.
+
+## Компромисс подписей источников (принят, PLAN п.5)
+
+Qwen → «ChatGPT», claude.ai-чаты/память и OpenCode → «Claude Code». Настоящее
+происхождение видно по location. При появлении нативных коннекторов — чистый
+re-import через rescan, исходники не тронуты.
+
+## Состояние импортов (2026-12-29)
+
+- OpenCode: 70 сессий в `inbox-opencode/` — готово.
+- Qwen: 210 разговоров → `inbox/qwen-adapted-chatgpt-format.json` — готово.
+- Память claude.ai: 21 сессия в `inbox-claude-web/memory/` (16 md + `conversations-memory`,
+  `project_<uuid>` и project-файлы из JSON-выгрузки) — готово.
+- claude.ai чаты: 37 файлов в `inbox-claude-web/web/` — готово (910 КБ текста).
+- ChatGPT: экспорт готовится (нативный, без конвертера).
+- До импорта в мозг осталось: фильтр по желанию (`chats_picker.py`), затем шаги 5–6
+  (оркестратор + LaunchAgent, включение источников в `~/brain/config.json`).
