@@ -4,6 +4,27 @@
 > `~/AI_Projects/second-brain-adapter`. **Шаг 0: скопировать этот файл в
 > `~/AI_Projects/second-brain-adapter/PLAN.md`.**
 
+## Ход реализации (журнал)
+
+- **2026-12-29, шаги 0–2 — готово.** `opencode2claude.py` написан и прогнан.
+  - Выгрузка: `~/brain/inbox-opencode/` — 70 файлов, 2,9 МБ (state: `~/brain/tools/state-opencode.json`).
+  - **Поправка к п.2.3**: у `session` есть `parent_id` — 66 из 137 сессий дочерние (субагенты).
+    Пропускаются по умолчанию (аналог `isSidechain` коннектора), флаг `--all` включает.
+    Итог: 137 = 70 основных с user-репликами + 1 основная пустая + 66 субагентов.
+  - Верификация: 2219/2219 assistant-реплик совпали с базой дословно; 598/598 user-реплик
+    совпали с реконструкцией (склейка text-частей + чистка); `ClaudeCodeConnector` разобрал
+    70/70 файлов в Record (title, project, location на месте). Идемпотентность: повторный
+    прогон — 0 записей, mtime не трогается.
+  - Технические заметки: `to_iso` мозга принимает epoch-секунды, в OpenCode миллисекунды —
+    конвертер пишет ISO-строки сам; user-сообщения не имеют `path.cwd` — берётся
+    `session.directory`; тексты двух сессий содержат U+2028/U+2029 — коннектор безопасен
+    (читает файл по `\n`).
+- **claude.ai**: «экспорт» из настроек веб-версии принёс память Claude (16 md-файлов,
+  `~/brain/inbox/claude-memory-2026-12-29/`), а не чаты. Для памяти добавлен в скоуп
+  компонент `claudememory2claude.py` (см. п. 3.3a). Верификация п. 2.4 по-прежнему ждёт
+  настоящий архив с `conversations.json`. ChatGPT-экспорт у Анастасии ещё готовится.
+
+
 ## 1. Цель и принципы
 
 Импортировать историю чатов из трёх источников в работающий «второй мозг»
@@ -127,6 +148,15 @@ mtime/размере **и после 30 мин тишины** (`idle_minutes: 30
 `web`, либо синтетический cwd `claude-web` — решить на месте). Запасной маршрут: формат ChatGPT в
 `~/brain/inbox/claude-web-adapted-chatgpt-format.json`. Вход: zip из кармана `~/brain/inbox-raw/`
 (распаковка внутри скрипта).
+
+### 3.3a. `claudememory2claude.py` (добавлено 2026-12-29)
+Экспорт **памяти** claude.ai (не чатов!): папка с 16 markdown-файлами
+(`profile.md`, `preferences.md`, `projects/`, `areas/`, `people/`, `topics/`).
+Каждый файл → синтетическая «сессия» JSONL формата Claude Code →
+`~/brain/inbox-claude-web/memory/<имя-файла>.jsonl`, `cwd = ~/brain/claude-memory`
+(синтетический проект). Фронтматтер `name:`/`description:` → `customTitle`.
+Маршрут тот же, что у коннектора `claude_code` — ноль правок мозга.
+
 
 ### 3.4. `convert_imports.sh` — оркестратор
 - проверяет флаг `~/brain/tools/converter.enabled` (нет — выходим);
